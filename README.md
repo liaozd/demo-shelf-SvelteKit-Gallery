@@ -1,6 +1,6 @@
-# Frame — Static Photo Gallery
+# Frame — Photo Pipeline & Static Gallery
 
-A polished, manifest-driven photo gallery built with **SvelteKit**, **TypeScript**, **Python**, **Pillow**, **Docker**, and **Nginx**. It pairs a responsive static frontend with an incremental image-processing pipeline, so new photographs can be added without manually resizing or rewriting the site.
+The core of this project is an incremental **Python/Pillow photo-processing script**: point it at a folder of photographs and run it, and it detects new or modified images, produces optimized WebP and JPG derivatives with thumbnails, and writes the JSON manifest that drives the gallery. The **SvelteKit + TypeScript** frontend is a thin static viewer over that manifest — rebuild it and deploy plain files to Nginx, EdgeOne Pages, or any static host.
 
 [![CI](https://github.com/liaozd/demo-shelf-SvelteKit-Gallery/actions/workflows/ci.yml/badge.svg)](https://github.com/liaozd/demo-shelf-SvelteKit-Gallery/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f6f4e.svg)](LICENSE)
@@ -8,63 +8,34 @@ A polished, manifest-driven photo gallery built with **SvelteKit**, **TypeScript
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)](https://www.python.org/)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ed)](Dockerfile)
 
+**Live demo:** https://demo-sveltekit-gallery.lumiq.top/
+
 ![Frame gallery preview](docs/images/gallery-preview.png)
 
 ## Highlights
 
-- Static SvelteKit site that runs on any basic web server
-- One-level categories with manifest-defined image ordering
-- Responsive gallery grid and accessible native lightbox
+### Photo processing script — the primary deliverable
+
+- **Reliable change detection** — files are tracked by path, file size, and SHA256 checksum, so renames, edits, and replacements are caught reliably, not just filename changes
+- **Incremental and idempotent** — unchanged photos are skipped; re-running on an unchanged folder reports `0 processed` and finishes in seconds
+- **Manual, on-demand runs** — designed to be executed whenever photos or categories change; no daemon, no watcher
+- **Web-ready derivatives** — 1600px display images and 480px square center-cropped thumbnails, each in WebP and JPG (four files per photo)
+- **EXIF-aware input** — orientation is applied automatically and pixels are converted to RGB
+- **Cache-safe output** — checksum-derived filenames let hosts cache gallery assets for a year without serving stale content
+- **Atomic JSON writes** — the manifest and incremental state are replaced via temp-file rename, never partially written
+
+### Static gallery viewer — thin rendering layer
+
+- One-level categories and image ordering driven entirely by the manifest
+- Responsive grid with an accessible native-dialog lightbox
 - WebP delivery with JPG fallback through `<picture>`
-- 1600px display derivatives and 480px square thumbnails
-- SHA256-based incremental processing for new or modified source files
-- Content-versioned image URLs for safe long-lived caching
-- Multi-stage Docker build with an Nginx-only runtime image
-- Six bundled sample photographs across three collections
+- Single-page static build; no server-side runtime required
 
-## Quick start with Docker
+## The photo processing script
 
-The fastest way to view the complete demo:
+### Setup
 
-```bash
-docker build -t demo-shelf-sveltekit-gallery:1.0.0 .
-docker run --rm -p 8080:80 demo-shelf-sveltekit-gallery:1.0.0
-```
-
-Open <http://localhost:8080>.
-
-The runtime container only serves static files. Python is used locally when preparing or updating gallery content.
-
-## Local development
-
-Requirements:
-
-- Node.js 22.17 or newer
-- npm
-- Python 3.10 or newer, only when generating gallery content
-
-Install the frontend dependencies and start Vite:
-
-```bash
-npm ci
-npm run dev
-```
-
-Open the URL printed by Vite, usually <http://localhost:5173>.
-
-Production checks:
-
-```bash
-npm run check
-npm run build
-npm run preview
-```
-
-The production site is written to `build/`.
-
-## Adding or updating photographs
-
-### 1. Install the Python dependencies
+Python 3.10 or newer with Pillow:
 
 ```bash
 python3 -m venv .venv
@@ -74,9 +45,37 @@ pip install -r requirements.txt
 
 On Windows, activate the environment with `.venv\Scripts\Activate.ps1`.
 
-### 2. Add source files
+### Run
 
-Place original photographs in one-level category folders:
+```bash
+python3 scripts/generate_gallery.py
+```
+
+or, from the Node side:
+
+```bash
+npm run gallery:generate
+```
+
+Each run:
+
+1. Scans `photos/source/<category>/` (each immediate subfolder is one category).
+2. Reads each image's path, size, and SHA256 checksum.
+3. Skips files whose path, size, checksum, and output filenames all match the previous run and whose outputs still exist.
+4. Applies EXIF orientation and converts input pixels to RGB.
+5. Writes display and thumbnail derivatives in WebP and JPG.
+6. Writes `src/lib/data/gallery.json`.
+7. Records per-file state in `.gallery-state.json`.
+
+Typical output:
+
+```text
+Gallery updated: 6 items (2 processed, 4 unchanged).
+```
+
+Run it again immediately and it reports `0 processed` — the pipeline is idempotent.
+
+### Source folder conventions
 
 ```text
 photos/source/
@@ -89,96 +88,27 @@ photos/source/
     010-forest-path.jpeg
 ```
 
-Rules:
+- Each immediate subfolder of the source directory becomes one category (slugified).
+- A numeric filename prefix (`010-`, `020-`, …) controls ordering inside the category; unprefixed files sort after numbered ones.
+- Supported inputs are `.jpg`, `.jpeg`, `.png`, and `.webp`. Hidden files and unsupported formats are ignored.
+- Titles and slugs derive from filenames: `010-coastal-town.png` becomes the title `Coastal Town` and slug `coastal-town`.
+- Deleting a source photo removes it from the manifest and state; previously generated files are retained so cached URLs do not break.
+- The repository ships six CC0 sample photographs across three categories so the pipeline and viewer work out of the box.
 
-- Each immediate subfolder becomes one category.
-- A numeric filename prefix controls ordering inside that category.
-- Files without a numeric prefix are placed after numbered files.
-- Supported inputs are `.jpg`, `.jpeg`, `.png`, and `.webp`.
-- Hidden files and unsupported formats are ignored.
+### Output and manifest contract
 
-The generator derives titles and slugs from filenames. For example, `010-coastal-town.png` becomes the title `Coastal Town` and a URL slug beginning with `coastal-town`.
-
-### 3. Generate the gallery
-
-```bash
-npm run gallery:generate
-```
-
-Equivalent direct command:
-
-```bash
-python3 scripts/generate_gallery.py
-```
-
-The generator:
-
-1. Scans `photos/source/<category>/`.
-2. Reads each image's path, size, and SHA256 checksum.
-3. Skips files whose path, size, checksum, and outputs are unchanged.
-4. Applies EXIF orientation and converts input pixels to RGB.
-5. Creates display and square thumbnail derivatives in WebP and JPG.
-6. Writes `src/lib/data/gallery.json`.
-7. Records incremental state in `.gallery-state.json`.
-
-A typical run looks like:
+For each photo the script writes four files:
 
 ```text
-Gallery updated: 6 items (2 processed, 4 unchanged).
+static/gallery/<category>/<slug>-<version>-1600.webp
+static/gallery/<category>/<slug>-<version>-1600.jpg
+static/gallery/<category>/<slug>-<version>-480.webp
+static/gallery/<category>/<slug>-<version>-480.jpg
 ```
 
-If a source image is deleted, it is removed from the active manifest and state. Previously generated files are intentionally retained so cached URLs do not break.
+`<version>` is the first 12 hex characters of the file's SHA256 — every content change produces new filenames, which is what makes year-long caching safe.
 
-### 4. Rebuild the frontend
-
-The manifest is imported at build time, so rebuild after changing gallery content:
-
-```bash
-npm run build
-```
-
-When running the Vite development server, the updated manifest is picked up automatically.
-
-## Custom paths
-
-All default paths can be overridden:
-
-```bash
-python3 scripts/generate_gallery.py \
-  --source photos/source \
-  --output static/gallery \
-  --manifest src/lib/data/gallery.json \
-  --state .gallery-state.json
-```
-
-Image output sizes and quality are constants near the top of [`scripts/generate_gallery.py`](scripts/generate_gallery.py):
-
-| Setting | Default |
-| --- | --- |
-| Display image longest edge | 1600px |
-| Thumbnail size | 480 × 480px |
-| WebP quality | 82 |
-| JPG quality | 88 |
-
-## How it works
-
-```text
-Source photographs
-        |
-        v
-Python scanner ---> SHA256 change detection
-        |
-        v
-Pillow derivatives ---> static/gallery/<category>/
-        |
-        v
-gallery.json manifest ---> SvelteKit static build
-                                  |
-                                  v
-                            Nginx / static host
-```
-
-The JSON manifest is the contract between the image pipeline and the frontend. Each item includes its category, title, alternative text, display dimensions, content version, thumbnail URLs, and full-size image URLs.
+The manifest (`src/lib/data/gallery.json`) is the contract between the script and any frontend:
 
 ```json
 {
@@ -194,94 +124,117 @@ The JSON manifest is the contract between the image pipeline and the frontend. E
 }
 ```
 
-The frontend preserves manifest order and filters items by their category. Generated filenames include a checksum-derived version, which allows Nginx to cache gallery assets for one year without serving stale content after an image changes.
+Each item also carries `id`, the display derivative's `width`/`height`, and full-size `image` URLs. The manifest top level carries `version`, `generatedAt`, and the `categories` list with per-category counts.
+
+### Configuration
+
+All paths can be overridden:
+
+```bash
+python3 scripts/generate_gallery.py \
+  --source photos/source \
+  --output static/gallery \
+  --manifest src/lib/data/gallery.json \
+  --state .gallery-state.json
+```
+
+Output sizes and quality are constants near the top of [`scripts/generate_gallery.py`](scripts/generate_gallery.py):
+
+| Setting | Default |
+| --- | --- |
+| Display image longest edge | 1600px |
+| Thumbnail size | 480 × 480px |
+| WebP quality | 82 |
+| JPG quality | 88 |
+
+### How it works
+
+```text
+Source photographs
+        |
+        v
+Python scanner ---> SHA256 change detection
+        |
+        v
+Pillow derivatives ---> static/gallery/<category>/
+        |
+        v
+gallery.json manifest ---> static gallery build
+                                  |
+                                  v
+                    Nginx / EdgeOne / any static host
+```
+
+## The gallery viewer (SvelteKit + TypeScript)
+
+The frontend is intentionally small: `Gallery.svelte` receives the manifest as a prop and renders category filters, an ordered grid, and a lightbox. To integrate into an existing SvelteKit codebase, copy `src/lib/components/Gallery.svelte`, `src/lib/types/gallery.ts`, and the generated `src/lib/data/gallery.json`, then render `<Gallery {manifest} />` on a route.
+
+Requires Node.js 22.17 or newer.
+
+```bash
+npm ci          # install dependencies
+npm run dev     # dev server; manifest changes are picked up automatically
+npm run build   # static production build into build/
+npm run check   # svelte-check
+```
+
+The manifest is imported at **build time**, so after regenerating gallery data, rebuild the frontend before deploying.
+
+## Deployment
+
+### EdgeOne Pages (how the live demo runs)
+
+Connect the GitHub repository in the EdgeOne Pages console; every push to `main` is built (`npm ci`, then `npm run build`, output `build/`) and published automatically.
+
+### Docker
+
+```bash
+docker build -t demo-shelf-sveltekit-gallery:1.0.0 .
+docker run --rm -p 8080:80 demo-shelf-sveltekit-gallery:1.0.0
+```
+
+The runtime container is Nginx-only; Python is only used locally when preparing gallery content.
+
+### Any static host
+
+Run `npm run build` and publish `build/`. The included [`docker/nginx.conf`](docker/nginx.conf) doubles as a reference Nginx configuration: SPA fallback, one-year caching for content-versioned assets, gzip, and security headers.
 
 ## Project structure
 
 ```text
 .
-├── .github/                  Issue, pull request, and CI configuration
-├── docs/images/              README and release imagery
-├── docker/nginx.conf         Static hosting, caching, and security headers
-├── photos/source/            Original sample photographs by category
 ├── scripts/
-│   └── generate_gallery.py   Incremental Pillow image pipeline
+│   └── generate_gallery.py   Incremental Pillow photo pipeline (core)
+├── photos/source/            Source photographs by category
 ├── src/
-│   ├── lib/components/        Gallery grid, filters, and lightbox
-│   ├── lib/data/              Generated JSON manifest
-│   ├── lib/types/             Shared TypeScript models
-│   └── routes/                SvelteKit pages
-├── static/gallery/            Generated WebP and JPG derivatives
-├── .dockerignore
-├── .gitignore
+│   ├── lib/components/       Gallery grid, filters, lightbox
+│   ├── lib/data/             Generated JSON manifest
+│   ├── lib/types/            Shared TypeScript models
+│   └── routes/               SvelteKit pages
+├── static/gallery/           Generated WebP and JPG derivatives
+├── docker/nginx.conf         Static hosting reference configuration
+├── .github/                  CI, issue, and pull request templates
+├── docs/images/              README imagery
 ├── Dockerfile
-├── LICENSE
-├── package.json
-├── requirements.txt
-├── tsconfig.json
-└── vite.config.ts
+└── package.json
 ```
-
-## Deployment
-
-### Docker
-
-The included multi-stage Dockerfile installs the frontend dependencies, builds the static site, and copies only the result into an Nginx runtime image.
-
-```bash
-docker build -t demo-shelf-sveltekit-gallery:1.0.0 .
-docker run -d --name frame-gallery -p 8080:80 demo-shelf-sveltekit-gallery:1.0.0
-```
-
-The container exposes port `80` and includes a health check.
-
-### Any static host
-
-Run:
-
-```bash
-npm run build
-```
-
-Publish the contents of `build/` to Netlify, Vercel, Cloudflare Pages, GitHub Pages, S3, or another static host. No server-side runtime is required.
-
-The included Nginx configuration provides:
-
-- SPA fallback to `index.html`
-- One-year caching for content-versioned assets
-- Gzip compression for text assets
-- `X-Content-Type-Options` and `Referrer-Policy` headers
-
-## Accessibility and browser support
-
-The gallery includes semantic landmarks, keyboard-operable filters, a native modal lightbox, visible focus states, alternative text, and reduced-motion support. It targets current versions of Chrome, Firefox, Safari, and Edge.
 
 ## Troubleshooting
 
 **The gallery does not change after adding a photo.**
-
-Run `npm run gallery:generate`, then restart or rebuild the frontend. The manifest is bundled at build time.
+Run `npm run gallery:generate`, then rebuild the frontend — the manifest is bundled at build time.
 
 **The Python command cannot find Pillow.**
-
 Activate the virtual environment and run `pip install -r requirements.txt` again.
 
 **A changed photo keeps the old image in the browser.**
-
-Generated URLs include the checksum-derived content version, so a rebuilt page should request the new URL. Hard-refresh once if the HTML itself is cached.
+Generated URLs include the checksum-derived version, so a rebuilt page requests new URLs. Hard-refresh once if the HTML itself is cached.
 
 **Docker cannot connect to the daemon.**
-
 Start Docker Desktop and wait until `docker info` succeeds before building.
 
-## Contributing and security
+## Contributing, security, and license
 
-Contributions, bug reports, and documentation improvements are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). For vulnerability reports, follow [SECURITY.md](SECURITY.md); please do not open public issues for sensitive reports.
 
-For vulnerability reports, follow [SECURITY.md](SECURITY.md). Please do not open a public issue for sensitive security reports.
-
-## License and sample content
-
-The source code is licensed under the [MIT License](LICENSE).
-
-The bundled photographs are original AI-generated demo assets included only to showcase the gallery. They are provided under CC0 1.0 as described in [`photos/README.md`](photos/README.md). Replace them with imagery you have the right to use before launching a real portfolio or commercial gallery.
+The source code is licensed under the [MIT License](LICENSE). The bundled photographs are original AI-generated demo assets under CC0 1.0 (see [`photos/README.md`](photos/README.md)) — replace them with imagery you have the right to use before launching a real gallery.
