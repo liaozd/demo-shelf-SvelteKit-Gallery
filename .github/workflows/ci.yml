@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check types and Svelte
+        run: npm run check
+
+      - name: Build static site
+        run: npm run build
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+
+  image-pipeline:
+    name: Image pipeline
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m compileall -q scripts
+
+      - name: Verify clean and incremental generation
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          python scripts/generate_gallery.py \
+            --source photos/source \
+            --output "$tmp_dir/gallery" \
+            --manifest "$tmp_dir/gallery.json" \
+            --state "$tmp_dir/state.json"
+          python scripts/generate_gallery.py \
+            --source photos/source \
+            --output "$tmp_dir/gallery" \
+            --manifest "$tmp_dir/gallery.json" \
+            --state "$tmp_dir/state.json" | tee "$tmp_dir/second-run.log"
+          grep -q "(0 processed, 6 unchanged)" "$tmp_dir/second-run.log"
